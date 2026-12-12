@@ -19,6 +19,7 @@ from typing import Optional, Tuple, Set, List, Callable
 # Движок транслитерации (часть 2 из 4).
 from music_transliterate_core import (
     FileTransliterator,
+    make_prefixed_name,
     safe_stderr_write,
     safe_stdout_write,
 )
@@ -157,11 +158,14 @@ def _copy_files_to_output(source_dir: str, output_dir: str, used_names: Set[str]
                           testonly: bool,
                           transliterate_id3: bool = False,
                           recursive: bool = False,
+                          add_prefixes: bool = False,
+                          ge_1000: bool = False,
                           cancel_event: Optional[threading.Event] = None,
                           progress_callback: Optional[Callable[[int, int], None]] = None
                           ) -> Tuple[bool, List[Tuple[Path, Path]]]:
     """Копирует все файлы из source_dir в output_dir с исходными именами (с дедупликацией).
     Опционально транслитерирует ID3-теги у mp3. При recursive=True — из вложенных папок тоже.
+    add_prefixes=True — имя получает префикс «NNNN » сразу при копировании.
     Возвращает (success, [(source_path, target_path), ...])."""
     src = Path(source_dir)
     out = Path(output_dir)
@@ -221,6 +225,18 @@ def _copy_files_to_output(source_dir: str, output_dir: str, used_names: Set[str]
                 counter += 1
             safe_stdout_write(f"  Имя скорректировано, чтобы избежать конфликта: {name}\n")
 
+        if add_prefixes:
+            prefixed = make_prefixed_name(
+                name, ge_1000,
+                is_taken=lambda n: n in used_names or (out / n).exists(),
+            )
+            if prefixed is None:
+                safe_stderr_write(
+                    f"✗ Не удалось подобрать уникальный префикс для {name}\n"
+                )
+            else:
+                name = prefixed
+
         used_names.add(name)
         target = out / name
 
@@ -253,45 +269,38 @@ def run_operation_output(path: str, output_dir: str, ge_1000: bool,
                          recursive: bool = False,
                          cancel_event: Optional[threading.Event] = None,
                          progress_callback: Optional[Callable[[int, int], None]] = None) -> None:
-    """Копирование в output_dir с трансформациями (без изменения исходников)."""
+    """Копирование в output_dir с трансформациями (без изменения исходников).
+
+    Префиксы (add_prefixes) входят в имя файла сразу при копировании —
+    отдельного прохода add_number_prefixes здесь нет.
+    """
     if not add_prefixes and not transliterate_names and not transliterate_id3:
         safe_stdout_write("ВНИМАНИЕ: все операции отключены — файлы будут просто скопированы.\n")
 
     if transliterate_names:
         tr = FileTransliterator(cancel_event=cancel_event)
-        success, results = tr.process_directory(
+        success, _results = tr.process_directory(
             path, testonly=testonly,
             process_id3=transliterate_id3,
             output_dir=output_dir, used_names=used_names,
             transliterate_names=True,
+            add_prefixes=add_prefixes, ge_1000=ge_1000,
             recursive=recursive,
             progress_callback=progress_callback
         )
         if not success:
             raise RuntimeError('Обработка прервана из-за ошибок')
     else:
-        success, results = _copy_files_to_output(
+        success, _results = _copy_files_to_output(
             path, output_dir, used_names, testonly,
             transliterate_id3=transliterate_id3,
             recursive=recursive,
+            add_prefixes=add_prefixes, ge_1000=ge_1000,
             cancel_event=cancel_event,
             progress_callback=progress_callback
         )
         if not success:
             raise RuntimeError('Копирование прервано из-за ошибок')
-
-    if cancel_event and cancel_event.is_set():
-        return
-
-    if add_prefixes:
-        target_names = [tgt.name for _, tgt in results]
-        if testonly:
-            _preview_prefixes(path, ge_1000, cancel_event, names=target_names)
-        else:
-            safe_stdout_write("\n" + "=" * 50 + "\n")
-            safe_stdout_write("ШАГ 2: ДОБАВЛЕНИЕ ЧИСЛОВЫХ ПРЕФИКСОВ\n")
-            safe_stdout_write("=" * 50 + "\n")
-            add_number_prefixes(output_dir, ge_1000, cancel_event, files=target_names)
 
 
 def run_operation(path: str, ge_1000: bool = False, add_prefixes: bool = False,
