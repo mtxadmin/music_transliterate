@@ -560,7 +560,7 @@ class App(tk.Tk):
                  contextlib.redirect_stderr(err_writer):
                 try:
                     ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                    mode = "ТЕСТОВЫЙ режим" if testonly else "Боевой режим"
+                    mode = "ТЕСТОВЫЙ режим" if testonly else "Продуктивный режим"
                     safe_stdout_write(f"[{ts}] Запуск пакетной обработки ({mode}, папок: {len(folders)})\n")
                     run_batch(
                         folders, output_dir, testonly,
