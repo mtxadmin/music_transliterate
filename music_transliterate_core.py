@@ -81,6 +81,37 @@ def safe_stderr_write(message: str) -> None:
             pass
 
 
+# Числовой префикс «NNNN » (4 цифры и пробел) в начале имени файла.
+NUMBER_PREFIX_RE = re.compile(r'^\d{4}\s')
+
+
+def strip_number_prefix(name: str) -> str:
+    """Убирает числовой префикс «NNNN » из начала имени."""
+    if NUMBER_PREFIX_RE.match(name):
+        return name[5:]
+    return name
+
+
+def make_prefixed_name(name: str, ge_1000: bool = False,
+                       is_taken: Optional[Callable[[str], bool]] = None,
+                       max_tries: int = 100) -> Optional[str]:
+    """Возвращает имя с новым случайным префиксом «NNNN ».
+
+    Уже существующий префикс снимается, поэтому повторный запуск не
+    удваивает его. ``is_taken`` проверяет занятость имени (папка
+    результата и уже выданные имена); None — префикс считается
+    свободным. Если за ``max_tries`` попыток свободного префикса не
+    нашлось, возвращается None.
+    """
+    base = strip_number_prefix(name)
+    min_value = 1000 if ge_1000 else 1
+    for _ in range(max_tries):
+        candidate = f"{random.randint(min_value, 9999):04d} {base}"
+        if is_taken is None or not is_taken(candidate):
+            return candidate
+    return None
+
+
 def safe_stdout_write(message: str) -> None:
     """Безопасная запись в stdout с обработкой ошибок кодировки."""
     try:
@@ -1075,6 +1106,8 @@ class FileTransliterator(TransliterationTablesMixin):
                           output_dir: Optional[str] = None,
                           used_names: Optional[Set[str]] = None,
                           transliterate_names: bool = True,
+                          add_prefixes: bool = False,
+                          ge_1000: bool = False,
                           recursive: bool = False,
                           progress_callback: Optional[Callable[[int, int], None]] = None
                           ) -> Tuple[bool, List[Tuple[Path, Path]]]:
@@ -1084,6 +1117,8 @@ class FileTransliterator(TransliterationTablesMixin):
                               если transliterate_names=False).
         output_dir=<путь> -> копирование в output_dir, без изменения исходников.
         transliterate_names=False -> имена файлов не трогаем, только копируем/обрабатываем ID3.
+        add_prefixes=True -> в output_dir имя получает префикс «NNNN » сразу
+                             при копировании (на месте префиксы не трогаются).
         recursive=True -> обрабатывать и вложенные папки.
 
         Возвращает (success, [(source_path, target_path), ...]).
@@ -1159,9 +1194,25 @@ class FileTransliterator(TransliterationTablesMixin):
 
             if out_path is not None:
                 deduped = self._dedupe_name(new_name, out_path, used_names)
-                used_names.add(deduped)
                 if deduped != new_name:
                     safe_stdout_write(f"  Имя скорректировано, чтобы избежать конфликта: {deduped}\n")
+                used_names.add(deduped)
+                if add_prefixes:
+                    prefixed = make_prefixed_name(
+                        deduped, ge_1000,
+                        is_taken=lambda n: (
+                            n in used_names or (out_path / n).exists()
+                        ),
+                    )
+                    if prefixed is None:
+                        safe_stderr_write(
+                            f"  ✗ Не удалось подобрать уникальный префикс "
+                            f"для '{deduped}'\n"
+                        )
+                    else:
+                        deduped = prefixed
+                        used_names.add(prefixed)
+                        safe_stdout_write(f"  Имя с префиксом: {deduped}\n")
                 target_path = out_path / deduped
                 processed_files[str(file_path)] = (deduped, language, file_path, target_path)
             else:
